@@ -359,14 +359,25 @@ function initKittenGame() {
 
   function randRange(min, max) { return Math.random() * (max - min) + min; }
 
-  const kitten = { x: 40, y: 0, vy: 0, onGround: true };
+  const kitten = { x: 40, y: 0, vy: 0, gravity: 0, onGround: true };
   const GRAVITY = 0.6;
   const JUMP_VELOCITY = -10.8;
+  const JUMP_FRAMES = 2 * -JUMP_VELOCITY / GRAVITY; // airtime at START_SPEED
+  const START_SPEED = 3;
+  const MAX_SPEED = 9;
+  const STEP_MS = 1000 / 60; // game logic runs at 60 steps/s on every display
 
-  let speed = 3;
+  // 0 at the start, about 0.4 at score 500, 0.9 at 2200, never quite 1
+  function difficulty() { return 1 - Math.exp(-score / 950); }
+
+  // Faster game, quicker jump: same height, shorter airtime
+  function jumpScale() { return Math.sqrt(speed / START_SPEED); }
+
+  let speed = START_SPEED;
   let state = 'idle'; // idle | running | over
   let score = 0;
-  let highScore = Number(localStorage.getItem('kittenGameHighScore') || 0);
+  const SITE_RECORD = 500; // high score every visitor starts with
+  let highScore = Math.max(SITE_RECORD, Number(localStorage.getItem('kittenGameHighScore') || 0));
   let runFrame = 0;
   let frameTimer = 0;
   let obstacles = [];
@@ -378,7 +389,7 @@ function initKittenGame() {
     kitten.y = 0;
     kitten.vy = 0;
     kitten.onGround = true;
-    speed = 3;
+    speed = START_SPEED;
     score = 0;
     obstacles = [];
     nextSpawnIn = randRange(80, 130);
@@ -386,13 +397,34 @@ function initKittenGame() {
   }
 
   function spawnObstacle() {
-    const def = CACTI[Math.floor(Math.random() * CACTI.length)];
-    obstacles.push({ x: W + 10, def });
+    const d = difficulty();
+
+    // Later on, narrow cacti also come in groups of 2 (score 300+) or 3 (score 900+)
+    let count = 1;
+    if (score > 300 && Math.random() < d * 0.5) count = 2;
+    if (score > 900 && Math.random() < d * 0.3) count = 3;
+
+    let x = W + 10;
+    for (let i = 0; i < count; i++) {
+      const pool = count > 1 ? 2 : CACTI.length; // the first two are the narrow ones
+      const def = CACTI[Math.floor(Math.random() * pool)];
+      obstacles.push({ x, def });
+      x += def.w * PX + 2;
+    }
+
+    // Gap to the next one: a full jump, plus time to react, plus a random extra.
+    // The last two shrink with difficulty, the jump itself is always covered.
+    const groupFrames = (x - W - 10) / speed;
+    const jumpFrames = JUMP_FRAMES / jumpScale();
+    const reactFrames = 45 - 31 * d;
+    nextSpawnIn = groupFrames + jumpFrames + reactFrames + randRange(0, 70 - 48 * d);
   }
 
   function jump() {
     if (kitten.onGround) {
-      kitten.vy = JUMP_VELOCITY;
+      const k = jumpScale();
+      kitten.vy = JUMP_VELOCITY * k;
+      kitten.gravity = GRAVITY * k * k;
       kitten.onGround = false;
     }
   }
@@ -418,15 +450,17 @@ function initKittenGame() {
   function update() {
     if (state !== 'running') return;
 
-    kitten.vy += GRAVITY;
-    kitten.y -= kitten.vy;
+    if (!kitten.onGround) {
+      kitten.vy += kitten.gravity;
+      kitten.y -= kitten.vy;
+    }
     if (kitten.y <= 0) {
       kitten.y = 0;
       kitten.vy = 0;
       kitten.onGround = true;
     }
 
-    speed = Math.min(3 + score / 300, 6);
+    speed = START_SPEED + (MAX_SPEED - START_SPEED) * difficulty();
 
     groundDashOffset = (groundDashOffset + speed) % 24;
     pebbles.forEach(p => {
@@ -435,10 +469,7 @@ function initKittenGame() {
     });
 
     nextSpawnIn -= 1;
-    if (nextSpawnIn <= 0) {
-      spawnObstacle();
-      nextSpawnIn = Math.max(65, randRange(110, 175) - speed * 4);
-    }
+    if (nextSpawnIn <= 0) spawnObstacle();
     obstacles.forEach(o => { o.x -= speed; });
     obstacles = obstacles.filter(o => o.x + o.def.w * PX > 0);
 
@@ -524,8 +555,18 @@ function initKittenGame() {
     }
   }
 
-  function loop() {
-    update();
+  let lastTime = 0;
+  let pendingMs = 0;
+
+  function loop(now) {
+    let dt = Math.min(now - lastTime, 100); // don't fast-forward after a tab switch
+    lastTime = now;
+    if (Math.abs(dt - STEP_MS) < 1.5) dt = STEP_MS; // keeps 60Hz screens smooth
+    pendingMs += dt;
+    while (pendingMs >= STEP_MS - 0.01) {
+      update();
+      pendingMs -= STEP_MS;
+    }
     draw();
     requestAnimationFrame(loop);
   }
